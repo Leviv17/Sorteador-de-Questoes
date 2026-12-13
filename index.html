@@ -1,17 +1,217 @@
-<!DOCTYPE HTML!>
-<html leng="pt-br">
+<!DOCTYPE html>
+<html lang="pt-br">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Sorteador de Questões</title>
-    <link rel="stylesheet" href="style.css">
+    <title>Simulador ENEM — Sorteador de Questões</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Alata&family=PT+Sans:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-    <div class="container">
-        <h1>Sorteador de Questões</h1>
-        <div id="questaoDiv"><p>Clique no botão abaixo para sortear uma questão aleatória</p></div>
+    <!-- Barra Superior (Header) no estilo da referência -->
+    <header class="topbar">
+        <div class="topbar-brand">
+            <span class="topbar-icon" aria-hidden="true">✓</span>
+            <h1>Simulador ENEM</h1>
+            <span id="modoAtivoLabel" class="badge">Menu Principal</span>
+        </div>
+        <div class="topbar-controls">
+            <div id="timerDisplay" class="timer hidden" aria-live="polite">00:00:00</div>
+            <div class="topbar-stats" title="Edições disponíveis e realizadas">
+                <span class="stat-pill">📚 <strong id="totalEdicoesSpan" class="num">0</strong></span>
+                <span class="stat-pill">★ <strong id="edicoesFeitasSpan" class="num">0</strong></span>
+            </div>
+            <button id="btnResetHistorico" class="btn btn-outline btn-sm" title="Resetar histórico de edições">Resetar</button>
+            <button id="btnVoltarMenu" class="btn btn-outline btn-sm hidden">Voltar ao Menu</button>
+        </div>
+    </header>
+
+    <!-- TELA 1: Menu Principal (Cartões horizontais empilhados como na referência) -->
+    <main id="menuScreen" class="screen">
+        <div class="modes-stack">
+            <article class="mode-card" data-mode="livre">
+                <div class="mode-card-top tint-1">
+                    <div class="mode-card-text">
+                        <h2>1. Tempo Livre</h2>
+                        <p>Todas as questões de uma edição aleatória, uma de cada vez, sem temporizador.</p>
+                    </div>
+                    <div class="mode-card-art" aria-hidden="true">📝</div>
+                </div>
+                <div class="mode-card-bottom">
+                    <div class="mode-metrics">
+                        <div class="metric">
+                            <span class="metric-val num">--</span>
+                            <span class="metric-lbl">Sem tempo</span>
+                        </div>
+                        <div class="metric">
+                            <span class="metric-val num">1° e 2°</span>
+                            <span class="metric-lbl">Dias</span>
+                        </div>
+                    </div>
+                    <button class="btn btn-action">Treinar</button>
+                </div>
+            </article>
+
+            <article class="mode-card" data-mode="tempo">
+                <div class="mode-card-top tint-2">
+                    <div class="mode-card-text">
+                        <h2>2. Com Tempo</h2>
+                        <p>Simulado de 5 horas (sem redação). 1º Dia (Inglês/Espanhol) ou 2º Dia.</p>
+                    </div>
+                    <div class="mode-card-art" aria-hidden="true">⏱️</div>
+                </div>
+                <div class="mode-card-bottom">
+                    <div class="mode-metrics">
+                        <div class="metric">
+                            <span class="metric-val num">5h</span>
+                            <span class="metric-lbl">Duração</span>
+                        </div>
+                        <div class="metric">
+                            <span class="metric-val num">1º/2º</span>
+                            <span class="metric-lbl">Dias</span>
+                        </div>
+                    </div>
+                    <button class="btn btn-action">Configurar</button>
+                </div>
+            </article>
+
+            <article class="mode-card" data-mode="materia">
+                <div class="mode-card-top tint-3">
+                    <div class="mode-card-text">
+                        <h2>3. Modo Matéria</h2>
+                        <p>Escolha uma área do conhecimento e resolva até 30 questões sem temporizador.</p>
+                    </div>
+                    <div class="mode-card-art" aria-hidden="true">📐</div>
+                </div>
+                <div class="mode-card-bottom">
+                    <div class="mode-metrics">
+                        <div class="metric">
+                            <span class="metric-val num">30</span>
+                            <span class="metric-lbl">Questões</span>
+                        </div>
+                        <div class="metric">
+                            <span class="metric-val num">4</span>
+                            <span class="metric-lbl">Áreas</span>
+                        </div>
+                    </div>
+                    <button class="btn btn-action">Escolher</button>
+                </div>
+            </article>
+
+            <article class="mode-card" data-mode="rapido">
+                <div class="mode-card-top tint-4">
+                    <div class="mode-card-text">
+                        <h2>4. Modo Rápido</h2>
+                        <p>Desafio de 30 minutos para responder 10 questões de uma área específica.</p>
+                    </div>
+                    <div class="mode-card-art" aria-hidden="true">⚡</div>
+                </div>
+                <div class="mode-card-bottom">
+                    <div class="mode-metrics">
+                        <div class="metric">
+                            <span class="metric-val num">30m</span>
+                            <span class="metric-lbl">Tempo</span>
+                        </div>
+                        <div class="metric">
+                            <span class="metric-val num">10</span>
+                            <span class="metric-lbl">Questões</span>
+                        </div>
+                    </div>
+                    <button class="btn btn-action">Iniciar</button>
+                </div>
+            </article>
+        </div>
+    </main>
+
+    <!-- TELA 2: Configurações do Modo -->
+    <section id="configScreen" class="screen hidden">
+        <div class="config-card">
+            <h2 id="configTitle">Configurar Simulado</h2>
+            <div id="configOptions" class="config-options">
+                <!-- Preenchido via JS conforme o modo escolhido -->
+            </div>
+            <p id="configErro" class="erro hidden" role="alert"></p>
+            <div class="config-actions">
+                <button id="btnCancelarConfig" class="btn btn-outline">Cancelar</button>
+                <button id="btnConfirmarInicio" class="btn">Começar Prova</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- TELA 3: Ambiente de Prova -->
+    <div id="examScreen" class="exam-layout hidden">
+        <!-- Conteúdo Principal da Questão -->
+        <main class="exam-main">
+            <div class="question-meta">
+                <span id="qNumeroLabel" class="q-number">Questão 1 de 10</span>
+                <div class="meta-badges">
+                    <span id="qAreaBadge" class="badge">Ciências da Natureza</span>
+                    <span id="qEdicaoBadge" class="badge badge-dark">ENEM 2020</span>
+                </div>
+            </div>
+
+            <article class="question-card">
+                <div id="qEnunciado" class="q-enunciado"></div>
+                <div id="qOpcoes" class="q-opcoes"></div>
+            </article>
+
+            <div class="exam-nav">
+                <button id="btnAnterior" class="btn btn-outline">← Anterior</button>
+                <button id="btnLimparResposta" class="btn btn-outline">Limpar Escolha</button>
+                <button id="btnProxima" class="btn">Próxima →</button>
+            </div>
+        </main>
+
+        <!-- Barra Lateral: Gabarito Interativo -->
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h3>Cartão-Resposta</h3>
+                <p><span id="respondidasCount" class="num">0</span> / <span id="totalQuestoesCount" class="num">0</span> respondidas</p>
+            </div>
+            <div id="gabaritoGrid" class="gabarito-grid">
+                <!-- Botões numerados gerados via JS -->
+            </div>
+            <button id="btnFinalizarProva" class="btn btn-finish">Encerrar Desafio</button>
+        </aside>
     </div>
-    <button id="botaoSorteio">Sortear</button>
-<script src="script.js"></script>
+
+    <!-- TELA 4: Resultado Final e Gabarito Oficial -->
+    <section id="resultScreen" class="screen hidden">
+        <div class="result-header">
+            <h2>Resultado Final</h2>
+            <p id="resultSubtitulo"></p>
+            <div class="score-cards">
+                <div class="score-box">
+                    <span class="score-value" id="resAcertos">0</span>
+                    <span class="score-label">Acertos</span>
+                </div>
+                <div class="score-box">
+                    <span class="score-value" id="resErros">0</span>
+                    <span class="score-label">Erros / Em branco</span>
+                </div>
+                <div class="score-box">
+                    <span class="score-value" id="resAproveitamento">0%</span>
+                    <span class="score-label">Aproveitamento</span>
+                </div>
+            </div>
+            <button id="btnNovoSimulado" class="btn">Fazer Novo Simulado</button>
+        </div>
+
+        <div class="review-section">
+            <h3>Conferência com o Gabarito Oficial</h3>
+            <div id="reviewList" class="review-list">
+                <!-- Detalhes de cada questão preenchidos via JS -->
+            </div>
+        </div>
+    </section>
+
+    <div id="loadingOverlay" class="overlay hidden" role="status">
+        <div class="overlay-box"><div class="spinner"></div><p id="loadingTexto"></p></div>
+    </div>
+
+    <script src="script.js"></script>
 </body>
 </html>

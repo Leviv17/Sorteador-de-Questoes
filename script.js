@@ -1,168 +1,429 @@
-document.addEventListener('DOMContentLoaded', () => {
-    let questaoDiv = document.getElementById('questaoDiv');
-    const botaoSorteio = document.getElementById('botaoSorteio');
+'use strict';
 
-    botaoSorteio.addEventListener('click', sortear);
+/* ============================================================================
+   1. CONFIGURAÇÃO
+   Fonte das questões: API pública enem.dev (provas e gabaritos oficiais do INEP).
+   Os microdados do INEP trazem apenas dados de participantes/itens, sem o texto
+   das questões, por isso não servem como banco de questões.
+   ============================================================================ */
+const API = 'https://api.enem.dev/v1';
+const LETRAS = ['A', 'B', 'C', 'D', 'E'];
+const STORAGE_KEY = 'simuladorEnem.edicoesFeitas';
+const ANOS_FALLBACK = Array.from({ length: 15 }, (_, i) => 2009 + i); // 2009–2023
+const TEMPO_SEG = { tempo: 5 * 3600, rapido: 30 * 60 };
+const QTD = { materia: 30, rapido: 10 };
 
-    let questoes = [
-        {enunciado: `A primeira lei de Mendel, conhecida também como princípio da segregação dos caracteres ou lei da segregação,
-        afirma que:`,
-        opcoes: `a) cada característica é condicionada por um par de fatores que se separam na formação dos gametas.<br>
-        b) cada par de fatores segrega-se de maneira independente de outros pares durante a formação dos gametas.<br>
-        c) cada característica é condicionada por um par de fatores que permanecem unidos na formação dos gametas.<br>
-        d) cada par de fatores segrega-se de maneira conjunta com outros pares durante a formação dos gametas.<br>
-        e) cada característica é condicionada por um fator que não se separa na formação dos gametas.`,
-        resposta: `<strong>Alternativa “a”.</strong> A primeira lei de Mendel afirma que cada característica é condicionada por um par de fatores
-        que se segregam na formação dos gametas, nos quais ocorrem em dose simples.`},
+const DISCIPLINAS = {
+    'linguagens': 'Linguagens',
+    'ciencias-humanas': 'Ciências Humanas',
+    'ciencias-natureza': 'Ciências da Natureza',
+    'matematica': 'Matemática'
+};
+const DIAS = {
+    1: ['linguagens', 'ciencias-humanas'],
+    2: ['ciencias-natureza', 'matematica']
+};
+const AREAS = {
+    matematica: { rotulo: 'Matemática', filtro: q => q.disciplina === 'matematica' },
+    portugues: { rotulo: 'Língua Portuguesa', filtro: q => q.disciplina === 'linguagens' && !q.idioma },
+    humanas: { rotulo: 'Ciências Humanas', filtro: q => q.disciplina === 'ciencias-humanas' },
+    natureza: { rotulo: 'Ciências da Natureza', filtro: q => q.disciplina === 'ciencias-natureza' }
+};
+const IDIOMAS = { ingles: 'Inglês', espanhol: 'Espanhol' };
+const TITULOS_MODO = {
+    livre: 'Tempo Livre', tempo: 'Com Tempo', materia: 'Modo Matéria', rapido: 'Modo Rápido'
+};
 
-        {enunciado: `Qual das alternativas abaixo corresponde a uma característica da Revolução Industrial?`,
-        opcoes: `a) A expansão do feudalismo como modelo econômico predominante.<br>
-        b) A mecanização da produção e o crescimento das cidades industriais.<br>
-        c) O fortalecimento da economia baseada exclusivamente na agricultura.<br>
-        d) A consolidação das corporações de ofício como base da produção.<br>
-        e) O aumento do trabalho artesanal como método produtivo dominante.`,
-        resposta: `<strong>Alternativa "b".</strong> A Revolução Industrial foi marcada pela mecanização da produção e pelo crescimento das cidades industriais.`},
+/* ============================================================================
+   2. ESTADO E ELEMENTOS
+   ============================================================================ */
+const $ = id => document.getElementById(id);
+const els = Object.fromEntries([
+    'modoAtivoLabel', 'timerDisplay', 'btnVoltarMenu', 'menuScreen', 'configScreen', 'examScreen',
+    'resultScreen', 'totalEdicoesSpan', 'edicoesFeitasSpan', 'btnResetHistorico', 'configTitle',
+    'configOptions', 'configErro', 'btnCancelarConfig', 'btnConfirmarInicio', 'qNumeroLabel',
+    'qAreaBadge', 'qEdicaoBadge', 'qEnunciado', 'qOpcoes', 'btnAnterior', 'btnLimparResposta',
+    'btnProxima', 'respondidasCount', 'totalQuestoesCount', 'gabaritoGrid', 'btnFinalizarProva',
+    'resultSubtitulo', 'resAcertos', 'resErros', 'resAproveitamento', 'btnNovoSimulado',
+    'reviewList', 'loadingOverlay', 'loadingTexto'
+].map(id => [id, $(id)]));
 
-        {enunciado: `A Lei da Inércia, estabelecida por Isaac Newton, afirma que:`,
-        opcoes: `a) Um corpo em repouso permanecerá em repouso, e um corpo em movimento permanecerá em movimento, a menos que uma força externa atue sobre ele.<br>
-        b) A força resultante aplicada a um corpo é proporcional à sua aceleração.<br>
-        c) Para cada ação, existe uma reação de mesma intensidade e direção, porém em sentido contrário.<br>
-        d) A aceleração de um corpo é inversamente proporcional à força aplicada sobre ele.<br>
-        e) O movimento de um corpo independe das forças aplicadas a ele.`,
-        resposta: `<strong>Alternativa "a".</strong> A Lei da Inércia estabelece que os corpos tendem a manter seu estado de movimento ou repouso a menos que uma força externa interfira.`},
+const state = {
+    anos: ANOS_FALLBACK,
+    cache: new Map(),
+    modo: null,
+    questoes: [],
+    respostas: {},
+    indice: 0,
+    ano: null,
+    timerId: null,
+    fimTimestamp: 0,
+    encerradoPorTempo: false
+};
 
-        {enunciado: `Na língua portuguesa, a oração subordinada adverbial causal indica:`,
-        opcoes: `a) Uma consequência da ação principal.<br>
-        b) A causa da ação principal.<br>
-        c) Uma condição para que a ação principal ocorra.<br>
-        d) Uma comparação entre dois elementos.<br>
-        e) Uma finalidade da ação principal.`,
-        resposta: `<strong>Alternativa "b".</strong> A oração subordinada adverbial causal indica a causa da ação principal da oração.`},
+/* ============================================================================
+   3. UTILITÁRIOS
+   ============================================================================ */
+const escapar = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-        {enunciado: `Em relação à tabela periódica, é correto afirmar que os elementos do grupo 18 são conhecidos como:`,
-        opcoes: `a) Metais alcalinos.<br>
-        b) Halogênios.<br>
-        c) Gases nobres.<br>
-        d) Metais de transição.<br>
-        e) Lantanídeos.`,
-        resposta: `<strong>Alternativa "c".</strong> Os elementos do grupo 18 da tabela periódica são chamados de gases nobres, sendo caracterizados por sua baixa reatividade.`},
+/** Converte o markdown básico das questões em HTML seguro (imagens só via https). */
+function md(texto) {
+    return escapar(texto)
+        .replace(/!\[([^\]"]*)\]\((https:\/\/[^)\s"]+)\)/g, '<img src="$2" alt="$1" loading="lazy">')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+        .split(/\n{2,}/).filter(p => p.trim())
+        .map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+}
 
-        {enunciado: `Na economia, o conceito de oferta refere-se:`,
-        opcoes: `a) À quantidade de bens e serviços que os consumidores estão dispostos a adquirir.<br>
-        b) À quantidade de bens e serviços que os produtores estão dispostos a oferecer a um determinado preço.<br>
-        c) À relação entre o preço e a demanda de um produto.<br>
-        d) Ao consumo de bens e serviços em um mercado competitivo.<br>
-        e) Ao monopólio exercido por grandes empresas.`,
-        resposta: `<strong>Alternativa "b".</strong> A oferta representa a quantidade de bens e serviços que os produtores estão dispostos a disponibilizar ao mercado por um preço específico.`},
+function embaralhar(lista) {
+    const a = [...lista];
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
 
-        {enunciado: `Na geografia, o conceito de urbanização refere-se:`,
-        opcoes: `a) À migração da população rural para as áreas urbanas.<br>
-        b) Ao crescimento da população mundial.<br>
-        c) Ao desenvolvimento de infraestruturas agrícolas.<br>
-        d) À concentração de indústrias em áreas rurais.<br>
-        e) À preservação das áreas naturais em regiões urbanas.`,
-        resposta: `<strong>Alternativa "a".</strong> A urbanização é caracterizada pela migração da população rural para as áreas urbanas em busca de melhores condições de vida.`},
+const formatarTempo = seg => {
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(Math.floor(seg / 3600))}:${pad(Math.floor((seg % 3600) / 60))}:${pad(seg % 60)}`;
+};
 
-        {enunciado: `Na informática, qual das opções abaixo representa um sistema operacional?`,
-        opcoes: `a) Microsoft Word.<br>
-        b) Google Chrome.<br>
-        c) Linux.<br>
-        d) Adobe Photoshop.<br>
-        e) Excel.`,
-        resposta: `<strong>Alternativa "c".</strong> Linux é um sistema operacional que gerencia os recursos de hardware e software de um computador.`},
+function mostrarCarregando(texto) {
+    els.loadingTexto.textContent = texto || '';
+    els.loadingOverlay.classList.toggle('hidden', !texto);
+}
 
-        {enunciado: `O que é um pronome de tratamento na língua portuguesa?`,
-        opcoes: `a) Um tipo de adjetivo.<br>
-        b) Uma palavra usada para substituir substantivos em determinadas situações sociais.<br>
-        c) Um tipo de verbo usado para indicar ações futuras.<br>
-        d) Um elemento que conecta frases e orações.<br>
-        e) Um tipo de numeral ordinal.`,
-        resposta: `<strong>Alternativa "b".</strong> Pronomes de tratamento são usados para se referir a interlocutores de maneira formal ou respeitosa.`},
+function mostrarTela(nome) {
+    ['menu', 'config', 'exam', 'result'].forEach(t =>
+        $(`${t}Screen`).classList.toggle('hidden', t !== nome));
+    const emProva = nome === 'exam';
+    els.btnVoltarMenu.classList.toggle('hidden', nome === 'menu');
+    els.timerDisplay.classList.toggle('hidden', !(emProva && TEMPO_SEG[state.modo]));
+    els.modoAtivoLabel.textContent = nome === 'menu' ? 'Menu Principal' : (TITULOS_MODO[state.modo] || '');
+    if (nome === 'menu') pararTimer();
+    window.scrollTo({ top: 0 });
+}
 
-        {
-        enunciado: `Na literatura brasileira, o Modernismo foi um movimento caracterizado por:`,
-        opcoes: `a) A valorização das normas clássicas e da tradição literária.<br>
-        b) A ruptura com os padrões estéticos tradicionais e a busca por uma identidade nacional.<br>
-        c) O resgate da cultura medieval e da religiosidade.<br>
-        d) A predominância da literatura de cordel como expressão artística.<br>
-        e) A ausência de influências externas na produção literária nacional.`,
-        resposta: `<strong>Alternativa "b".</strong> O Modernismo brasileiro rompeu com os padrões tradicionais, explorando uma linguagem inovadora e valorizando elementos da cultura nacional.`
-        },
-        {
-        enunciado: `No contexto da Segunda Guerra Mundial, o evento que marcou o fim do conflito na Europa foi:`,
-        opcoes: `a) O ataque a Pearl Harbor pelos japoneses.<br>
-        b) O lançamento das bombas atômicas em Hiroshima e Nagasaki.<br>
-        c) A invasão da Polônia pela Alemanha nazista.<br>
-        d) A assinatura da rendição alemã em maio de 1945.<br>
-        e) A Conferência de Yalta entre os Aliados.`,
-        resposta: `<strong>Alternativa "d".</strong> A rendição alemã em maio de 1945 marcou o fim da Segunda Guerra Mundial na Europa.`
-        },
-        {
-        enunciado: `Qual é o resultado da expressão matemática (2 + 3) × 4 ÷ 2?`,
-        opcoes: `a) 10<br>
-        b) 20<br>
-        c) 8<br>
-        d) 12<br>
-        e) 15`,
-        resposta: `<strong>Alternativa "d".</strong> A expressão (2 + 3) × 4 ÷ 2 resulta em 10.`
-        },
-        {
-        enunciado: `Na biologia, qual estrutura celular é responsável pela produção de energia?`,
-        opcoes: `a) Núcleo.<br>
-        b) Mitocôndria.<br>
-        c) Ribossomo.<br>
-        d) Lisossomo.<br>
-        e) Retículo endoplasmático rugoso.`,
-        resposta: `<strong>Alternativa "b".</strong> A mitocôndria é responsável pela produção de energia na célula através da respiração celular.`
-        },
-        {
-        enunciado: `Segundo a primeira lei de Mendel:`,
-        opcoes: `a) as características de um indivíduo são determinadas por genes dominantes.<br>
-        b) as características de um indivíduo são determinadas por alelos recessivos.<br>
-        c) as características de um indivíduo são determinadas por um par de fatores.<br>
-        d) as características de um indivíduo são determinadas por duplicação de um fator.`,
-        resposta: `<strong>Alternativa "c".</strong> As características de um indivíduo são determinadas por um par de fatores.<br>
-        Segundo a primeira lei de Mendel, também conhecida como Lei da Segregação dos Fatores, as características resulta da 
-        combinação de dois fatores que se separam na formação dos gametas.`
-        }
-    ];
+/* ============================================================================
+   4. HISTÓRICO DE EDIÇÕES (evita repetir)
+   ============================================================================ */
+function lerFeitas() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; } catch { return []; }
+}
+function salvarFeitas(lista) {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(lista)); } catch { /* sem armazenamento */ }
+}
+function atualizarContadores() {
+    els.totalEdicoesSpan.textContent = state.anos.length;
+    els.edicoesFeitasSpan.textContent = lerFeitas().filter(a => state.anos.includes(a)).length;
+}
+function sortearEdicao(tentadas) {
+    let feitas = lerFeitas();
+    let pool = state.anos.filter(a => !feitas.includes(a) && !tentadas.has(a));
+    if (!pool.length) { // todas já feitas: recomeça o ciclo
+        salvarFeitas([]);
+        pool = state.anos.filter(a => !tentadas.has(a));
+    }
+    return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+}
 
-    let questoesSorteadas = [];
+/* ============================================================================
+   5. ACESSO À API
+   ============================================================================ */
+async function carregarEdicoesDisponiveis() {
+    try {
+        const r = await fetch(`${API}/exams`);
+        if (!r.ok) throw new Error();
+        const dados = await r.json();
+        const lista = Array.isArray(dados) ? dados : (dados.exams || []);
+        const anos = lista.map(e => Number(e.year)).filter(Boolean).sort();
+        if (anos.length) state.anos = anos;
+    } catch { /* mantém a lista padrão */ }
+    atualizarContadores();
+}
 
-    function sortear() {
-        const i = Math.floor(Math.random() * questoes.length);
-        const questaoSorteada = questoes[i];
+async function buscarPagina(ano, idioma, offset) {
+    const p = new URLSearchParams({ limit: 50, offset });
+    if (idioma) p.set('language', idioma);
+    let r = await fetch(`${API}/exams/${ano}/questions?${p}`);
+    if (!r.ok && idioma) { // edição sem opção de idioma
+        p.delete('language');
+        r = await fetch(`${API}/exams/${ano}/questions?${p}`);
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+}
 
-        questaoDiv.innerHTML = `
-        <p class="enunciado">${questaoSorteada.enunciado}</p>
-        <p class="opcoes">${questaoSorteada.opcoes}</p>
-        <button id="buttonShow">Mostrar Resposta</button>
-        <div id="answer">
-            <p class="resposta">${questaoSorteada.resposta}</p>
-        </div>
-        `;
-    
-        questoesSorteadas.push(questaoSorteada);
-        questoes.splice(i, 1);
-
-        if(questoes.length === 1) {
-            questoes.push(...questoesSorteadas);
-            questoesSorteadas = [];
-        }
-
-        const buttonShow = document.getElementById('buttonShow');
-        buttonShow.addEventListener('click', () => {
-            let answer = document.getElementById('answer');
-
-            if (answer.style.opacity == '0') {
-                answer.style.opacity = '100%';
-                answer.style.transition = '0.5s';
-                buttonShow.textContent = 'Ocultar Resposta';
-            } else {
-                answer.style.opacity = '0';
-                answer.style.transition = '0.5s';
-                buttonShow.textContent = 'Mostrar Resposta';
-            }
-        });
+function normalizar(raw, ano) {
+    const alternativas = (raw.alternatives || []).map(a => ({
+        letra: a.letter, texto: a.text || '', arquivo: a.file || null, correta: !!a.isCorrect
+    }));
+    const gabarito = raw.correctAlternative || alternativas.find(a => a.correta)?.letra;
+    return {
+        ano, indice: raw.index, disciplina: raw.discipline, idioma: raw.language || null,
+        contexto: raw.context || '', intro: raw.alternativesIntroduction || '',
+        alternativas, gabarito
     };
+}
+
+/** Baixa todas as questões válidas (com gabarito) de uma edição, com cache. */
+async function buscarQuestoes(ano, idioma) {
+    const chave = `${ano}|${idioma || ''}`;
+    if (state.cache.has(chave)) return state.cache.get(chave);
+
+    const brutas = [];
+    for (let offset = 0; ; offset += 50) {
+        const pagina = await buscarPagina(ano, idioma, offset);
+        const lote = pagina.questions || [];
+        brutas.push(...lote);
+        if (!(pagina.metadata?.hasMore ?? lote.length === 50)) break;
+    }
+    const questoes = brutas.map(q => normalizar(q, ano))
+        .filter(q => LETRAS.includes(q.gabarito) && q.alternativas.length >= 2) // ignora anuladas
+        .filter(q => !q.idioma || q.idioma === idioma)
+        .sort((a, b) => a.indice - b.indice);
+    state.cache.set(chave, questoes);
+    return questoes;
+}
+
+/** Sorteia uma edição inédita e devolve as questões filtradas para o modo. */
+async function carregarEdicao({ idioma, filtro, minimo }) {
+    const tentadas = new Set();
+    let falhas = 0;
+    for (;;) {
+        const ano = sortearEdicao(tentadas);
+        if (ano === null || falhas >= 3) throw new Error('Não foi possível carregar questões. Verifique sua conexão e tente novamente.');
+        tentadas.add(ano);
+        mostrarCarregando(`Carregando ENEM ${ano}…`);
+        try {
+            const selecionadas = (await buscarQuestoes(ano, idioma)).filter(filtro);
+            if (selecionadas.length >= minimo) {
+                salvarFeitas([...new Set([...lerFeitas(), ano])]);
+                return { ano, questoes: selecionadas };
+            }
+        } catch { falhas++; }
+    }
+}
+
+/* ============================================================================
+   6. CONFIGURAÇÃO DOS MODOS
+   ============================================================================ */
+function grupoRadio(nome, titulo, opcoes) {
+    const itens = Object.entries(opcoes).map(([valor, rotulo], i) => `
+        <label class="radio-option">
+            <input type="radio" name="${nome}" value="${valor}" ${i === 0 ? 'checked' : ''}> ${rotulo}
+        </label>`).join('');
+    return `<div class="config-group" id="grupo-${nome}"><label>${titulo}</label><div class="radio-row">${itens}</div></div>`;
+}
+const valorRadio = nome => document.querySelector(`input[name="${nome}"]:checked`)?.value;
+const rotulosAreas = () => Object.fromEntries(Object.entries(AREAS).map(([k, v]) => [k, v.rotulo]));
+
+function abrirConfiguracao(modo) {
+    state.modo = modo;
+    els.configTitle.textContent = TITULOS_MODO[modo];
+    els.configErro.classList.add('hidden');
+
+    let html = '';
+    if (modo === 'livre') {
+        html = '<p class="config-nota">Todas as questões de uma edição aleatória, sem temporizador.</p>'
+            + grupoRadio('idioma', 'Língua estrangeira', IDIOMAS);
+    } else if (modo === 'tempo') {
+        html = grupoRadio('dia', 'Dia de prova', {
+            1: '1º Dia — Linguagens e Ciências Humanas', 2: '2º Dia — Ciências da Natureza e Matemática'
+        }) + grupoRadio('idioma', 'Língua estrangeira (1º Dia)', IDIOMAS)
+            + '<p class="config-nota">Duração: 5 horas, sem redação. Questões em branco quando o tempo acabar não contam como acerto.</p>';
+    } else {
+        html = grupoRadio('area', 'Conteúdo', rotulosAreas())
+            + `<p class="config-nota">${modo === 'rapido' ? '10 questões em 30 minutos.' : 'Até 30 questões, sem tempo.'}</p>`;
+    }
+    els.configOptions.innerHTML = html;
+
+    if (modo === 'tempo') {
+        const alternarIdioma = () =>
+            $('grupo-idioma').classList.toggle('hidden', valorRadio('dia') !== '1');
+        document.querySelectorAll('input[name="dia"]').forEach(r => r.addEventListener('change', alternarIdioma));
+        alternarIdioma();
+    }
+    mostrarTela('config');
+}
+
+/** Monta os parâmetros de busca/filtro a partir das escolhas do usuário. */
+function montarPedido(modo) {
+    if (modo === 'livre') {
+        return { idioma: valorRadio('idioma'), filtro: () => true, minimo: 20, quantidade: Infinity };
+    }
+    if (modo === 'tempo') {
+        const dia = Number(valorRadio('dia'));
+        return {
+            idioma: dia === 1 ? valorRadio('idioma') : null,
+            filtro: q => DIAS[dia].includes(q.disciplina), minimo: 20, quantidade: Infinity
+        };
+    }
+    const area = AREAS[valorRadio('area')];
+    return { idioma: null, filtro: area.filtro, minimo: QTD[modo], quantidade: QTD[modo] };
+}
+
+/* ============================================================================
+   7. INÍCIO DA PROVA E TEMPORIZADOR
+   ============================================================================ */
+async function iniciarProva() {
+    const modo = state.modo;
+    const pedido = montarPedido(modo);
+    els.btnConfirmarInicio.disabled = true;
+    els.configErro.classList.add('hidden');
+    try {
+        const { ano, questoes } = await carregarEdicao(pedido);
+        state.ano = ano;
+        state.questoes = pedido.quantidade === Infinity
+            ? questoes
+            : embaralhar(questoes).slice(0, pedido.quantidade).sort((a, b) => a.indice - b.indice);
+        state.respostas = {};
+        state.indice = 0;
+        state.encerradoPorTempo = false;
+        els.totalQuestoesCount.textContent = state.questoes.length;
+        mostrarTela('exam');
+        if (TEMPO_SEG[modo]) iniciarTimer(TEMPO_SEG[modo]);
+        renderizar();
+    } catch (e) {
+        els.configErro.textContent = e.message;
+        els.configErro.classList.remove('hidden');
+    } finally {
+        mostrarCarregando('');
+        els.btnConfirmarInicio.disabled = false;
+    }
+}
+
+function pararTimer() {
+    clearInterval(state.timerId);
+    state.timerId = null;
+}
+function iniciarTimer(segundos) {
+    pararTimer();
+    state.fimTimestamp = Date.now() + segundos * 1000;
+    const tick = () => {
+        const restante = Math.max(0, Math.ceil((state.fimTimestamp - Date.now()) / 1000));
+        els.timerDisplay.textContent = formatarTempo(restante);
+        els.timerDisplay.classList.toggle('alerta', restante <= segundos * 0.1);
+        if (restante === 0) {
+            state.encerradoPorTempo = true;
+            encerrarDesafio();
+        }
+    };
+    tick();
+    state.timerId = setInterval(tick, 500);
+}
+
+/* ============================================================================
+   8. RENDERIZAÇÃO DA PROVA
+   ============================================================================ */
+const rotuloAreaQuestao = q => q.idioma ? `Língua Estrangeira (${IDIOMAS[q.idioma]})`
+    : q.disciplina === 'linguagens' ? 'Linguagens e Português' : DISCIPLINAS[q.disciplina] || '';
+
+function htmlAlternativa(a) {
+    const img = a.arquivo?.startsWith('https://') ? `<img src="${a.arquivo}" alt="" loading="lazy">` : '';
+    return `<span class="opcao-letra">${a.letra}</span><span class="opcao-texto">${md(a.texto)}${img}</span>`;
+}
+
+function renderizar() {
+    const q = state.questoes[state.indice];
+    els.qNumeroLabel.textContent = `Questão ${state.indice + 1} de ${state.questoes.length}`;
+    els.qAreaBadge.textContent = rotuloAreaQuestao(q);
+    els.qEdicaoBadge.textContent = `ENEM ${q.ano}`;
+    els.qEnunciado.innerHTML = md(q.contexto) + md(q.intro);
+
+    els.qOpcoes.innerHTML = '';
+    q.alternativas.forEach(a => {
+        const div = document.createElement('div');
+        div.className = 'opcao-item' + (state.respostas[state.indice] === a.letra ? ' selecionada' : '');
+        div.innerHTML = htmlAlternativa(a);
+        div.addEventListener('click', () => { state.respostas[state.indice] = a.letra; renderizar(); });
+        els.qOpcoes.appendChild(div);
+    });
+
+    els.btnAnterior.disabled = state.indice === 0;
+    els.btnProxima.disabled = state.indice === state.questoes.length - 1;
+    renderizarGabarito();
+}
+
+function renderizarGabarito() {
+    els.respondidasCount.textContent = Object.keys(state.respostas).length;
+    els.gabaritoGrid.innerHTML = '';
+    state.questoes.forEach((_, i) => {
+        const btn = document.createElement('button');
+        btn.className = 'gab-btn' + (i === state.indice ? ' atual' : '') + (state.respostas[i] ? ' respondida' : '');
+        btn.textContent = i + 1;
+        btn.title = state.respostas[i] ? `Marcada: ${state.respostas[i]}` : 'Em branco';
+        btn.addEventListener('click', () => { state.indice = i; renderizar(); });
+        els.gabaritoGrid.appendChild(btn);
+    });
+}
+
+/* ============================================================================
+   9. RESULTADO E CONFERÊNCIA COM O GABARITO OFICIAL
+   ============================================================================ */
+function encerrarDesafio() {
+    pararTimer();
+    let acertos = 0;
+    els.reviewList.innerHTML = '';
+
+    state.questoes.forEach((q, i) => {
+        const marcada = state.respostas[i] || null; // em branco nunca conta como acerto
+        const acertou = marcada === q.gabarito;
+        if (acertou) acertos++;
+
+        const alts = q.alternativas.map(a => {
+            const cls = a.letra === q.gabarito ? ' correta' : (a.letra === marcada ? ' marcada-errada' : '');
+            return `<div class="rev-alt${cls}">${htmlAlternativa(a)}</div>`;
+        }).join('');
+
+        const item = document.createElement('article');
+        item.className = 'review-item' + (acertou ? '' : ' errada');
+        item.innerHTML = `
+            <div class="review-item-head">
+                <span>Questão ${i + 1} · ${rotuloAreaQuestao(q)} · ENEM ${q.ano}</span>
+                <span>${acertou ? '✅ Acerto' : (marcada ? '❌ Erro' : '➖ Em branco')}</span>
+            </div>
+            <p><strong>Sua resposta:</strong> ${marcada || 'Não respondida'} | <strong>Gabarito oficial:</strong> ${q.gabarito}</p>
+            <details class="review-detalhes">
+                <summary>Ver enunciado e alternativas</summary>
+                <div class="q-enunciado">${md(q.contexto)}${md(q.intro)}</div>
+                <div class="q-opcoes">${alts}</div>
+            </details>`;
+        els.reviewList.appendChild(item);
+    });
+
+    const total = state.questoes.length;
+    els.resAcertos.textContent = acertos;
+    els.resErros.textContent = total - acertos;
+    els.resAproveitamento.textContent = `${total ? Math.round((acertos / total) * 100) : 0}%`;
+    els.resultSubtitulo.textContent = state.encerradoPorTempo
+        ? 'O tempo acabou! Questões não respondidas não foram contabilizadas como acertos.'
+        : `Simulado concluído (edição base: ENEM ${state.ano}).`;
+    mostrarTela('result');
+}
+
+/* ============================================================================
+   10. EVENTOS E INICIALIZAÇÃO
+   ============================================================================ */
+document.querySelectorAll('.mode-card .btn').forEach(btn =>
+    btn.addEventListener('click', () => abrirConfiguracao(btn.closest('.mode-card').dataset.mode)));
+
+els.btnConfirmarInicio.addEventListener('click', iniciarProva);
+els.btnCancelarConfig.addEventListener('click', () => mostrarTela('menu'));
+els.btnNovoSimulado.addEventListener('click', () => mostrarTela('menu'));
+els.btnVoltarMenu.addEventListener('click', () => {
+    const emProva = !els.examScreen.classList.contains('hidden');
+    if (!emProva || confirm('Sair da prova? Seu progresso será perdido.')) mostrarTela('menu');
 });
+els.btnResetHistorico.addEventListener('click', () => { salvarFeitas([]); atualizarContadores(); });
+els.btnAnterior.addEventListener('click', () => { state.indice--; renderizar(); });
+els.btnProxima.addEventListener('click', () => { state.indice++; renderizar(); });
+els.btnLimparResposta.addEventListener('click', () => { delete state.respostas[state.indice]; renderizar(); });
+els.btnFinalizarProva.addEventListener('click', () => {
+    if (confirm('Deseja encerrar e conferir o gabarito?')) encerrarDesafio();
+});
+
+atualizarContadores();
+carregarEdicoesDisponiveis();
